@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import math
+
 import pytest
 
-from pgvector_example.embedder import FakeEmbedder
+from pgvector_example.embedder import Embedder, FakeEmbedder, Vector
 from pgvector_example.store import InMemoryVectorStore, SearchResult, VectorStore
 
 
@@ -80,3 +82,28 @@ def test_upsert_many() -> None:
 def test_scores_in_unit_range(store: InMemoryVectorStore) -> None:
     for r in store.query("database search", top_k=3):
         assert -1.0001 <= r.score <= 1.0001
+
+
+def test_normalizes_non_unit_embeddings_to_cosine() -> None:
+    """The store L2-normalises embeddings on insert and query, so scores are
+    the cosine similarity even when the embedder returns non-unit vectors.
+
+    This is documented in the README and the ``InMemoryVectorStore`` docstring,
+    but the other tests all use ``FakeEmbedder`` (already unit-length), so the
+    store's own normalisation is never exercised. Here the embedder returns a
+    vector with norm 5.0; without normalisation the raw dot product would be
+    25.0, so a score of ~1.0 proves both sides were normalised.
+    """
+
+    class _NonUnitEmbedder(Embedder):
+        @property
+        def dim(self) -> int:
+            return 3
+
+        def embed(self, text: str) -> Vector:
+            return [3.0, 4.0, 0.0]  # norm == 5.0, same direction for all text
+
+    store = InMemoryVectorStore(_NonUnitEmbedder())
+    store.upsert("d1", "anything")
+    [hit] = store.query("a different query", top_k=1)
+    assert math.isclose(hit.score, 1.0, rel_tol=1e-9)
